@@ -4791,6 +4791,23 @@
     let wzSound = true;
     let wzLastSpoken = -1;
     let wzLastRerouteTs = 0;
+    let wzHeading = 0;
+
+    function wzCalcBearing(lat1, lng1, lat2, lng2) {
+      const toRad = d => d * Math.PI / 180;
+      const toDeg = r => r * 180 / Math.PI;
+      const dLon = toRad(lng2 - lng1);
+      const y = Math.sin(dLon) * Math.cos(toRad(lat2));
+      const x = Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) - Math.sin(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.cos(dLon);
+      return (toDeg(Math.atan2(y, x)) + 360) % 360;
+    }
+
+    function wzSetArrowHeading(deg) {
+      if (typeof deg !== 'number' || Number.isNaN(deg)) return;
+      wzHeading = deg;
+      const el = document.getElementById('wz-arrow-el');
+      if (el) el.style.transform = `rotate(${Math.round(deg)}deg)`;
+    }
     let wzReports = [];
     let wzReportMarkers = new Map();
 
@@ -4845,9 +4862,9 @@
         }).addTo(wzMap);
         const carIcon = L.divIcon({
           className: '',
-          html: '<div style="width:36px;height:36px;border-radius:9999px;background:#0ea5e9;border:3px solid #fff;box-shadow:0 4px 12px rgba(2,132,199,0.55);display:flex;align-items:center;justify-content:center;font-size:18px;">🚗</div>',
-          iconSize: [36, 36],
-          iconAnchor: [18, 18]
+          html: '<div style="width:46px;height:46px;border-radius:9999px;background:rgba(14,165,233,0.18);display:flex;align-items:center;justify-content:center;"><div style="width:36px;height:36px;border-radius:9999px;background:#ffffff;border:3px solid #0ea5e9;box-shadow:0 4px 14px rgba(2,132,199,0.55);display:flex;align-items:center;justify-content:center;"><svg id="wz-arrow-el" style="width:22px;height:22px;transition:transform 0.25s ease;transform:rotate(0deg);" viewBox="0 0 24 24" fill="#0284c7"><path d="M12 2L4.5 20.29l.71.71L12 18l6.79 3 .71-.71z"/></svg></div></div>',
+          iconSize: [46, 46],
+          iconAnchor: [23, 23]
         });
         wzCarMarker = L.marker([wzUserPos.lat, wzUserPos.lng], { icon: carIcon, zIndexOffset: 500 }).addTo(wzMap);
         wzCenterOnUser(true);
@@ -5002,15 +5019,25 @@
 
       document.getElementById('wz-search-panel').classList.add('hidden');
       document.getElementById('wz-nav-banner').classList.remove('hidden');
+      if (wzMap) wzMap.setView([wzUserPos.lat, wzUserPos.lng], 17, { animate: true });
       wzKeepAwake(true);
       wzSpeak('מתחילים ניווט אל ' + (wzDest ? wzDest.name : 'היעד'));
-      showToast('ניווט GPS אמיתי פעיל — סע בבטחה!');
+      showToast('ניווט GPS אמיתי פעיל — מצב נסיעה!');
 
       wzGpsWatchId = navigator.geolocation.watchPosition(
         async (pos) => {
+          const prevPos = { ...wzUserPos };
           wzUserPos = { lat: pos.coords.latitude, lng: pos.coords.longitude };
           if (wzCarMarker) wzCarMarker.setLatLng([wzUserPos.lat, wzUserPos.lng]);
-          if (wzMap) wzMap.panTo([wzUserPos.lat, wzUserPos.lng], { animate: true, duration: 0.4 });
+          if (wzMap) {
+            if (wzMap.getZoom() < 16) wzMap.setView([wzUserPos.lat, wzUserPos.lng], 17, { animate: true });
+            else wzMap.panTo([wzUserPos.lat, wzUserPos.lng], { animate: true, duration: 0.4 });
+          }
+          if (pos.coords.heading != null && !Number.isNaN(pos.coords.heading) && (pos.coords.speed == null || pos.coords.speed > 0.5)) {
+            wzSetArrowHeading(pos.coords.heading);
+          } else if (wzHaversineKm(prevPos.lat, prevPos.lng, wzUserPos.lat, wzUserPos.lng) > 0.004) {
+            wzSetArrowHeading(wzCalcBearing(prevPos.lat, prevPos.lng, wzUserPos.lat, wzUserPos.lng));
+          }
           const kmh = pos.coords.speed != null && pos.coords.speed >= 0 ? Math.round(pos.coords.speed * 3.6) : 0;
           document.getElementById('wz-speed-val').textContent = String(kmh);
 
@@ -5092,8 +5119,15 @@
           return;
         }
         const [lat, lng] = wzRouteCoords[wzSimIdx];
+        const nextPt = wzRouteCoords[Math.min(wzRouteCoords.length - 1, wzSimIdx + 1)];
+        if (nextPt && (nextPt[0] !== lat || nextPt[1] !== lng)) {
+          wzSetArrowHeading(wzCalcBearing(lat, lng, nextPt[0], nextPt[1]));
+        }
         if (wzCarMarker) wzCarMarker.setLatLng([lat, lng]);
-        if (wzMap) wzMap.panTo([lat, lng], { animate: true, duration: 0.25 });
+        if (wzMap) {
+          if (wzMap.getZoom() < 16) wzMap.setView([lat, lng], 17, { animate: true });
+          else wzMap.panTo([lat, lng], { animate: true, duration: 0.25 });
+        }
         document.getElementById('wz-speed-val').textContent = String(64 + Math.round(Math.sin(wzSimIdx * 0.4) * 18));
         const progress = wzSimIdx / wzRouteCoords.length;
         const st = wzRouteSteps[Math.min(wzRouteSteps.length - 1, Math.floor(progress * wzRouteSteps.length))];
